@@ -68,6 +68,7 @@ input:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
       <button id="copyAllBtn" class="primary" hidden>Copy all</button>
       <button id="refreshBtn" hidden>Refresh</button>
       <button id="settingsBtn" hidden>Settings</button>
+      <button id="clearAllBtn" class="danger" hidden>Clear all</button>
     </div>
   </header>
 
@@ -158,6 +159,7 @@ async function gh(path, opts = {}) {
   if (opts.body) headers['Content-Type'] = 'application/json';
   const r = await fetch(API + path, { ...opts, headers, cache: 'no-store' });
   if (r.status === 304) return null;
+  if (r.status === 204) return {};
   if (!r.ok) { const e = new Error(r.status + ' ' + (await r.text()).slice(0, 120)); e.status = r.status; throw e; }
   const data = await r.json();
   data._etag = r.headers.get('ETag');
@@ -172,10 +174,40 @@ async function findOrCreateGist() {
     if (g) { gistId = g.id; store.set('pb_gist', gistId); return; }
     if (list.length < 100) break;
   }
+  await createGist();
+}
+
+async function createGist() {
   const g = await gh('/gists', { method: 'POST', body: JSON.stringify({
     description: DESC, public: false, files: { [FILE]: { content: '{"messages":[]}' } }
   })});
   gistId = g.id; store.set('pb_gist', gistId);
+}
+
+// Emptying board.json would leave every old post in the gist's revision history,
+// so the whole gist is deleted and a fresh one created. Other devices get a 404
+// on their next sync and find the new gist by its description.
+function clearAll() {
+  return run('Clearing…', async () => {
+    try { await gh('/gists/' + gistId, { method: 'DELETE' }); }
+    catch (e) { if (e.status !== 404) throw e; }
+    gistId = null; etag = null; store.set('pb_gist', null);
+    messages = []; images = {}; parts = {}; gistFiles = [];
+    await createGist();
+    notice('Cleared all posts, images, files and their history.');
+  });
+}
+
+let clearTimer = null;
+function armClearAll() {
+  const btn = $('clearAllBtn');
+  if (btn.dataset.armed) {
+    clearTimeout(clearTimer); delete btn.dataset.armed; btn.textContent = 'Clear all';
+    clearAll();
+    return;
+  }
+  btn.dataset.armed = '1'; btn.textContent = 'Tap again to clear';
+  clearTimer = setTimeout(() => { delete btn.dataset.armed; btn.textContent = 'Clear all'; }, 4000);
 }
 
 async function fileContent(f) {
@@ -582,6 +614,7 @@ function connected() {
   $('copyAllBtn').hidden = false;
   $('refreshBtn').hidden = false;
   $('settingsBtn').hidden = false;
+  $('clearAllBtn').hidden = false;
   showSetup(false);
 }
 
@@ -595,11 +628,12 @@ $('disconnectBtn').onclick = () => {
   token = null; gistId = null; etag = null; store.set('pb_token', null); store.set('pb_gist', null);
   messages = []; images = {}; parts = {}; gistFiles = []; clearPending();
   render(); $('composer').hidden = true; $('refreshBtn').hidden = true; $('copyAllBtn').hidden = true;
-  $('settingsBtn').hidden = true; showSetup(true); status('Not connected');
+  $('settingsBtn').hidden = true; $('clearAllBtn').hidden = true; showSetup(true); status('Not connected');
 };
 $('settingsBtn').onclick = () => showSetup($('setup').hidden);
 $('refreshBtn').onclick = refresh;
 $('copyAllBtn').onclick = copyAll;
+$('clearAllBtn').onclick = armClearAll;
 $('postBtn').onclick = post;
 $('fileInput').onchange = () => { const f = $('fileInput').files[0]; $('fileInput').value = ''; attach(f); };
 $('anyFileInput').onchange = () => { const f = $('anyFileInput').files[0]; $('anyFileInput').value = ''; attachFile(f); };
